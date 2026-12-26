@@ -1,0 +1,56 @@
+{
+  "schema_version": "0.1-待确认",
+  "status": "NEEDS_VERIFICATION",
+  "episode_id": "20261226-hk-18c-ticket",
+  "created": "2026-12-26",
+  "topic": "一句话选题",
+  "content_line": "L3",
+  "product": "short-7",
+  "platforms": [
+    "douyin",
+    "wechat"
+  ],
+  "audience_layer": "C→B→A",
+  "keywords": [
+    "关键词1"
+  ],
+  "logic_line": "一条可复述的核心逻辑",
+  "scores": {
+    "反常度": 4,
+    "专业度": 4,
+    "可感度": 3,
+    "核验可行性": 4,
+    "合规安全度": 5
+  },
+  "total": 20,
+  "candidates": [
+    {
+      "title": "备选选题",
+      "content_line": "L1",
+      "total": 19,
+      "compliance": "GREEN",
+      "reason": "五维各打几分、为什么"
+    }
+  ],
+  "compliance": {
+    "level": "YELLOW",
+    "reviewer_required": true,
+    "review_items": [
+      "S4 第 18C.03 条现行文本"
+    ],
+    "cb_hits": [],
+    "platform_risk": ""
+  },
+  "gates": {
+    "G1": "PASS",
+    "G2": "PASS",
+    "G3": "PASS",
+    "G4": "PASS",
+    "G5": "PASS",
+    "G6": "PASS"
+  },
+  "unverified_sources": [
+    "F03"
+  ],
+  "disclaimer_ok": true
+}
