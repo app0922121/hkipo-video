@@ -5,6 +5,8 @@ description: 用「小Lin说」的讲法写或改口播稿、逐字稿：把财�
 
 # 小Lin说式脚本
 
+> **路径对照（在 hkipo-video 里用时看这里）**：下文的 `references/structures.md`、`references/techniques.md` 指同目录的 `references/xiaolin/structures.md`、`references/xiaolin/techniques.md`，不是上一级那份七段式结构；`scripts/check_script.py` 用 `scripts/koubo_check.py` 代替，不加 `--minutes`（它按每分钟 340 字算，这里是 270–330）；`references/teardown.md` 没有收进来；第 6 步的交付格式和 `assets/script-template.md` 不适用，照本 skill 的脚本格式写。
+
 一句话抓住这种讲法：**每一段都在回答观众此刻正想问的那个问题，而回答的方式是让各方当事人像真人一样开口、算账、互相较劲。** 口头禅只是表皮，学了口头禅没学这个，出来就是油腻版百科。
 
 依据：10 条随机抽样视频的全文通读（2020–2026）＋她本人谈写稿的 2 条视频和 1 篇书序。逐条证据在 `references/teardown.md`，只在用户问「她到底怎么做的」或你要找同类题材的先例时读。

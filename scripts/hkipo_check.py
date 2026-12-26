@@ -4,16 +4,18 @@
 用法：
   python3 hkipo_check.py screen "<线索原文>"            # G1 预筛：命中项逐条判，不命中不代表通过
   python3 hkipo_check.py screen --file <线索文件>
-  python3 hkipo_check.py screen "<线索>" --log <目录>     # 命中记录追加到 <目录>/intercept_log.jsonl
+  python3 hkipo_check.py screen --file <线索文件> --log <目录>   # 命中的规则编号追加到 <目录>/intercept_log.jsonl，不记原文
   python3 hkipo_check.py lint <选题包目录>              # G3/G4/G6 机检
   python3 hkipo_check.py lint <选题包目录> --json       # 机器可读
   python3 hkipo_check.py scan <任意文本文件>            # 只跑词表（审已有脚本时用）
   python3 hkipo_check.py subs <脚本文件>                # 把定稿口播按 ≤14 字/行、≤2 行/屏切成字幕，逐段打印（断在词中间的手工挪一下）
 
-退出码：0 无 ERROR；1 有 ERROR（不得交付）；2 用法或文件错误。
+退出码：0 无 ERROR；1 有 ERROR（不得交付）；2 没查成（用法或文件错误）。
 """
+import argparse
 import csv
 import datetime
+import io
 import json
 import re
 import sys
@@ -22,7 +24,8 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 WORDLIST = HERE.parent / "assets" / "wordlists.json"
 
-FIELD = re.compile(r"^(口播|画面|来源|读法|要点|免责声明|字幕)[：:]\s*(.*)$")
+# 「**口播：**」「- 口播：」「口播（15 秒）：」都认
+FIELD = re.compile(r"^(?:[-*+>]\s+)*\**(口播|画面|来源|读法|要点|免责声明|字幕)\**(?:[（(][^）)]*[）)])?\**[：:]\**\s*(.*)$")
 SEG = re.compile(r"^##\s+([A-Z]{1,2}-?\d+)\b(.*)$")
 NET = re.compile(r"[\u4e00-\u9fffA-Za-z0-9]")
 SENT_SPLIT = re.compile(r"[。！？!?；;\n]+")
@@ -37,6 +40,7 @@ PRODUCTS = {
 }
 SRC_FIELDS = ["事实", "出处", "版本日期", "链接", "类型", "核验状态"]
 SRC_STATUS = ["已读原文", "待主理人核验", "二手待一手"]
+PLACEHOLDER = re.compile(r"^（[^）]*）$|^(官方 URL|TODO|待补)")
 TITLE_TYPES = ["悬念", "数字", "对象", "对比", "反问"]
 STATUS = ["READY_FOR_HUMAN_REVIEW", "NEEDS_VERIFICATION"]
 META_KEYS = ["status", "episode_id", "topic", "content_line", "product", "platforms", "audience_layer",
@@ -45,7 +49,7 @@ SCORE_KEYS = ["反常度", "专业度", "可感度", "核验可行性", "合规�
 
 
 def load_words(episode_dir=None):
-    d = json.loads(WORDLIST.read_text(encoding="utf-8"))
+    d = json.loads(read(WORDLIST))
     if episode_dir:
         base = Path(episode_dir).resolve()
         cands = [x / "_rules" / "wordlists.local.json" for x in [base, *list(base.parents)[:3]]]
@@ -53,12 +57,83 @@ def load_words(episode_dir=None):
         local = next((x for x in cands if x.exists()), None)
         if local:
             try:
-                ext = json.loads(local.read_text(encoding="utf-8"))
+                ext = json.loads(read(local))
                 for k in ("terms", "patterns", "screen"):
-                    d[k] = d.get(k, []) + ext.get(k, [])
+                    for i, x in enumerate(ext.get(k, []), 1):
+                        bad = _word_error(k, x)
+                        if bad:
+                            d.setdefault("_errors", []).append(f"本地词表 {local} 的 {k} 第 {i} 条没生效：{bad}")
+                        else:
+                            d[k].append(x)
             except Exception as e:  # 本地词表坏了要报出来，不能悄悄忽略
                 d.setdefault("_errors", []).append(f"本地词表读取失败：{local}：{e}")
     return d
+
+
+def _word_error(kind, x):
+    if not isinstance(x, dict) or not x.get("id"):
+        return "缺 id"
+    if kind != "screen" and x.get("level") not in ("ERROR", "WARN"):
+        return "level 须为 ERROR 或 WARN"
+    words = x.get("words", [])
+    res = x.get("regexes", []) if kind == "terms" else [x.get("regex")]
+    if not isinstance(words, list) or not isinstance(res, list) or not words + res or not all(isinstance(s, str) and s for s in words + res):
+        return "terms 要有 words 列表，patterns 和 screen 要有 regex"
+    for s in res:
+        try:
+            if re.search(s, ""):
+                return f"正则「{s}」能匹配空字，会每行都报"
+        except re.error as e:
+            return f"正则「{s}」写错了：{e}"
+
+
+class Bad(Exception):
+    """文件读不了、用法不对：没查成，退出码 2"""
+
+
+def read(path):
+    try:
+        data = Path(path).read_bytes()
+    except OSError as e:
+        raise Bad(f"读不了文件：{path}（{e.strerror}）")
+    for enc in ("utf-8-sig", "gb18030"):
+        try:
+            t = data.decode(enc)
+            if "\x00" not in t:
+                return t.replace("\r\n", "\n").replace("\r", "\n")
+        except UnicodeDecodeError:
+            pass
+    raise Bad(f"不是文本文件，或编码认不出（Word 请先另存为 UTF-8 文本）：{path}")
+
+
+# 只收词表会用到的繁体字，不做全文转换
+TRAD = dict(zip("內買賣價漲贏穩過證認識發審綠關係門熱頂級國無問絕對風險們師務項經辦灣個這澳號碼會準時後遞單傳開縮嚴頭獨幫領資點擊預測從確應團隊創層薦營業間請歲陳黃趙劉楊吳孫馬羅彻徹東紅訊聽說讓還錢",
+                "内买卖价涨赢稳过证认识发审绿关系门热顶级国无问绝对风险们师务项经办湾个这澳号码会准时后递单传开缩严头独帮领资点击预测从确应团队创层荐营业间请岁陈黄赵刘杨吴孙马罗彻彻东红讯听说让还钱"))
+CJK = re.compile(r"[\u3400-\u9fff〇]")
+NEG = re.compile(r"((?<!有)没有|没人敢说|(?<!是)不是|并非|不等于|不代表|不意味着|不保证|别信|别|不要|不能|不可能|不构成|谈不上|哪有)[^，。！？；｜|\n]{0,8}$")
+
+
+def norm(text, join_lines=False):
+    """归一化后的文本＋每个字在原文的位置：去加粗、去汉字旁的空格、全角转半角、常见繁体转简"""
+    out, idx = [], []
+    drop = " \t\u3000" + ("\n" if join_lines else "")
+    for i, c in enumerate(text):
+        if c in "*`\u200b\ufeff":
+            continue
+        if "\uff10" <= c <= "\uff5a" or c in "％．":
+            c = chr(ord(c) - 0xFEE0)
+        c = "〇" if c in "○◯" else TRAD.get(c, c)
+        out.append(c)
+        idx.append(i)
+    keep = []
+    for i, c in enumerate(out):
+        if c in drop:
+            a = next((x for x in reversed(out[:i]) if x not in drop), "")
+            b = next((x for x in out[i + 1:] if x not in drop), "")
+            if CJK.match(a) or CJK.match(b):
+                continue
+        keep.append(i)
+    return "".join(out[i] for i in keep), [idx[i] for i in keep]
 
 
 def net_len(s):
@@ -68,28 +143,35 @@ def net_len(s):
 def scan_text(text, words, where, spoken=True):
     """返回 [(level, id, rule, where, excerpt, note)]"""
     out = []
+    lines, li = norm(text)
+    flat, fi = norm(text, join_lines=True)  # 原字词在换行处断开也要认；正则不跨行
+
+    def hit(t, m, s, idx, note):
+        lv = t["level"]
+        if lv == "ERROR" and t.get("negatable") and NEG.search(s[:m.start()]):
+            lv, note = "WARN", f"{note}（前面有否定，留着要写理由）"
+        a, b = idx[m.start()], idx[m.end() - 1] + 1
+        out.append((lv, t["id"], t.get("rule", ""), where, text[max(0, a - 10):b + 10].replace("\n", " "), note))
     for t in words["terms"]:
         if t.get("scope") == "spoken" and not spoken:
             continue
-        for w in t["words"]:
-            for m in re.finditer(re.escape(w), text):
-                out.append((t["level"], t["id"], t.get("rule", ""), where, _ctx(text, m), w))
+        for w in t.get("words", []):
+            for m in re.finditer(re.escape(w), flat):
+                hit(t, m, flat, fi, w)
+        for r in t.get("regexes", []):
+            for m in re.finditer(r, lines):
+                hit(t, m, lines, li, m.group(0))
     for p in words["patterns"]:
         if p.get("scope") == "spoken" and not spoken:
             continue
-        for m in re.finditer(p["regex"], text):
-            out.append((p["level"], p["id"], p.get("rule", ""), where, _ctx(text, m), p.get("note", "")))
+        for m in re.finditer(p["regex"], lines):
+            hit(p, m, lines, li, p.get("note", ""))
     return out
-
-
-def _ctx(text, m, pad=10):
-    a, b = max(0, m.start() - pad), min(len(text), m.end() + pad)
-    return text[a:b].replace("\n", " ")
 
 
 def parse_script(path):
     """-> (front: dict, segs: [{id, title, fields{}}])"""
-    lines = path.read_text(encoding="utf-8").splitlines()
+    lines = re.sub(r"(?s)<!--.*?-->", "", read(path)).lstrip("\n").splitlines()
     front, i = {}, 0
     if lines and lines[0].strip() == "---":
         i = 1
@@ -103,7 +185,7 @@ def parse_script(path):
     for ln in lines[i:]:
         m = SEG.match(ln)
         if m:
-            cur = {"id": m.group(1), "title": m.group(2).strip(), "fields": {}}
+            cur = {"id": m.group(1), "title": m.group(2).strip(), "fields": {}, "stray": []}
             segs.append(cur)
             last = None
             continue
@@ -113,14 +195,17 @@ def parse_script(path):
         if f:
             last = f.group(1)
             cur["fields"][last] = (cur["fields"].get(last, "") + "\n" + f.group(2)).strip()
-        elif last and ln.strip() and not ln.startswith("#"):
-            cur["fields"][last] += "\n" + ln.strip()
+        elif ln.strip() and not ln.startswith("#") and ln.strip() != "---":
+            if last:
+                cur["fields"][last] += "\n" + ln.strip()
+            else:
+                cur["stray"].append(ln.strip())
     return front, segs
 
 
 def parse_sources(path):
     src, cur = {}, None
-    for ln in path.read_text(encoding="utf-8").splitlines():
+    for ln in read(path).splitlines():
         m = re.match(r"^#{2,3}\s+(F\d{2,3})\b", ln)
         if m:
             cur = m.group(1)
@@ -161,12 +246,40 @@ def lint(ep):
         if not (ep / n).exists():
             add("ERROR", "文件齐全", n, "缺文件")
 
-    sources = parse_sources(ep / "05_sources.md") if (ep / "05_sources.md").exists() else {}
-    openq = (ep / "07_open_questions.md").read_text(encoding="utf-8") if (ep / "07_open_questions.md").exists() else ""
+    text = {}
+    for n in need[1:5]:  # 哪份读不了就报哪份，其余照查
+        try:
+            text[n] = read(ep / n) if (ep / n).exists() else ""
+        except Bad as e:
+            text[n] = ""
+            add("ERROR", "文件读取", n, str(e))
+    sources = parse_sources(ep / "05_sources.md") if text["05_sources.md"] else {}
+    openq = text["07_open_questions.md"]
+    meta = None
+    if (ep / "meta.json").exists():
+        try:
+            meta = json.loads(read(ep / "meta.json"))
+            if not isinstance(meta, dict):
+                raise ValueError("最外层须是 {…}")
+        except (Bad, ValueError) as e:
+            meta = None
+            add("ERROR", "meta.json", "meta.json", f"不是合法 JSON：{e}")
+
+    def field(k, typ, name):
+        v = (meta or {}).get(k)
+        if v is None or not isinstance(v, typ):
+            if meta is not None and k in meta:
+                add("ERROR", "meta.json", "meta.json", f"{k} 须是{name}，现为 {json.dumps(v, ensure_ascii=False)}")
+            return typ()
+        return v
+    # 用户点名要这个题或这个时长：分数和时长不拦，但要留下原话并进待确认清单；合规分照样拦
+    override = str((meta or {}).get("user_override") or "").strip()
+    if override and "用户指定" not in openq:
+        add("ERROR", "用户指定", "07_open_questions.md", "meta 写了 user_override，待确认清单里要有一条「用户指定」写明他定了什么、机检为什么不放心")
 
     # ---- 先找逻辑
-    if (ep / "05_sources.md").exists():
-        head = (ep / "05_sources.md").read_text(encoding="utf-8")
+    if text["05_sources.md"]:
+        head = text["05_sources.md"]
         for k in ("用户的问题", "一句话答案", "主线"):
             m = re.search(rf"{k}[：:]\s*(.+)", head)
             if not m or m.group(1).startswith("（"):
@@ -182,6 +295,8 @@ def lint(ep):
                 continue
             if not f.get(k) or f.get(k) in ("-", "无", "待补", "TODO"):
                 add("ERROR", "来源字段", "05_sources.md", f"{fid} 缺「{k}」")
+            elif PLACEHOLDER.match(f[k]) or (k in ("类型", "核验状态") and re.search(r"[｜|]", f[k])):
+                add("ERROR", "来源字段", "05_sources.md", f"{fid}「{k}」还是模板原文，没有填")
         st = f.get("核验状态", "")
         if st and not any(st.startswith(s) for s in SRC_STATUS):
             add("ERROR", "来源字段", "05_sources.md", f"{fid} 核验状态须为 {'/'.join(SRC_STATUS)}，现为「{st}」")
@@ -197,7 +312,11 @@ def lint(ep):
     cited_by_script = []
     for sp in scripts:
         name = sp.name
-        front, segs = parse_script(sp)
+        try:
+            front, segs = parse_script(sp)
+        except Bad as e:
+            add("ERROR", "文件读取", name, str(e))
+            continue
         product = front.get("product", "")
         platform = front.get("platform", "")
         mode = front.get("mode", "full")
@@ -209,14 +328,27 @@ def lint(ep):
         for m in must:
             if m not in ids:
                 add("ERROR", "结构", name, f"缺必备段 {m}")
+        if mode not in ("full", "outline"):
+            add("ERROR", "脚本头", name, f"mode 只能是 full 或 outline，现为「{mode}」")
+        elif mode == "outline" and product != "long":
+            add("ERROR", "脚本头", name, "outline（提纲版）只有 long 能用，短视频要写逐字稿")
+        if mode != "outline" or product != "long":
+            mode = "full"
+        for s in segs:
+            if s["stray"]:
+                add("ERROR", "段落格式", name, f"{s['id']} 有没归到字段里的文字，不会被检查：「{s['stray'][0][:20]}」；口播要写成「口播：……」")
+            if s["id"] in must and mode == "full" and not NET.search(s["fields"].get("口播", "")):
+                add("ERROR", "段落格式", name, f"{s['id']} 没有口播")
         try:
             target = float(front.get("target_seconds", "0"))
         except ValueError:
             target = 0
         if platform in plats:
             lo, hi = plats[platform]
-            if not (lo <= target <= hi):
-                add("ERROR", "时长", name, f"target_seconds={target:g} 不在 {platform} 的 {lo}–{hi} 秒内")
+            if target <= 0:
+                add("ERROR", "时长", name, "target_seconds 没写或不是数字")
+            elif not (lo <= target <= hi):
+                add("WARN" if override else "ERROR", "时长", name, f"target_seconds={target:g} 不在 {platform} 的 {lo}–{hi} 秒内" + ("（用户指定）" if override else "；用户点名要这个时长的，把他的原话写进 meta.json 的 user_override"))
             if product == "short-7" and platform == "douyin" and target > 70:
                 add("WARN", "时长", name, "抖音主版建议 60–70 秒（85 为硬上限）")
         else:
@@ -294,8 +426,8 @@ def lint(ep):
 
     # ---- 标题封面 G6
     tp = ep / "04_titles_covers.md"
-    if tp.exists():
-        txt = tp.read_text(encoding="utf-8")
+    if text[tp.name]:
+        txt = text[tp.name]
         rows = md_tables(txt)
         titles = [r for r in rows if len(r) >= 3 and r[0] in TITLE_TYPES]
         covers = [r for r in rows if len(r) >= 3 and re.match(r"^\d+:\d+$", r[0])]
@@ -320,15 +452,19 @@ def lint(ep):
                 add("ERROR", "封面字数", tp.name, f"{r[0]} 副标题「{r[2]}」超过 14 字")
         if "主推" not in txt:
             add("WARN", "主推标题", tp.name, "没有写主推标题与理由")
-        body = "\n".join(" ".join(r[1:]) for r in titles + covers)
+        # 全文扫：标题表、封面表、主推、简介；标题栏和「理由」是写给自己看的，不扫
+        body = "\n".join(re.sub(r"理由[：:].*", "", ln) for ln in txt.splitlines() if not ln.startswith("#"))
         for h in scan_text(body, words, "标题/封面", spoken=True):
             add(h[0], f"{h[1]}({h[2]})", tp.name, f"…{h[4]}…｜{h[5]}")
 
     # ---- 分镜 G6
     cp = ep / "03_shots.csv"
     if cp.exists():
-        with cp.open(encoding="utf-8-sig", newline="") as fh:
-            rd = list(csv.DictReader(fh))
+        try:
+            rd = list(csv.DictReader(io.StringIO(read(cp))))
+        except (Bad, csv.Error) as e:
+            rd = []
+            add("ERROR", "文件读取", cp.name, str(e))
         cols = rd[0].keys() if rd else []
         for c in ("镜号", "段落", "时间码", "画面", "字幕", "素材类型", "来源"):
             if c not in cols:
@@ -354,16 +490,11 @@ def lint(ep):
     # ---- meta.json
     mp = ep / "meta.json"
     if mp.exists():
-        try:
-            meta = json.loads(mp.read_text(encoding="utf-8"))
-        except Exception as e:
-            meta = None
-            add("ERROR", "meta.json", mp.name, f"不是合法 JSON：{e}")
         if meta is not None:
             for k in META_KEYS:
                 if k not in meta:
                     add("ERROR", "meta.json", mp.name, f"缺字段 {k}")
-            sc = meta.get("scores", {})
+            sc = field("scores", dict, "对象")
             for k in SCORE_KEYS:
                 if not isinstance(sc.get(k), (int, float)) or not (1 <= sc.get(k, 0) <= 5):
                     add("ERROR", "评分", mp.name, f"scores.{k} 须为 1–5")
@@ -371,20 +502,24 @@ def lint(ep):
                 tot = sum(sc[k] for k in SCORE_KEYS)
                 if meta.get("total") != tot:
                     add("ERROR", "评分", mp.name, f"total={meta.get('total')}，五维实际合计 {tot}")
-                if tot < 18 or sc["合规安全度"] < 4:
-                    add("ERROR", "选题闸", mp.name, f"五维合计 {tot}、合规安全度 {sc['合规安全度']}：须 ≥18 且合规 ≥4 才能进脚本")
-            if len(meta.get("candidates") or []) < 3:
-                add("ERROR", "选题闸", mp.name, f"candidates {len(meta.get('candidates') or [])} 个（备选选题应 ≥3）")
+                if sc["合规安全度"] < 4:
+                    add("ERROR", "选题闸", mp.name, f"合规安全度 {sc['合规安全度']}：须 ≥4 才能进脚本，用户指定也不行")
+                if tot < 18:
+                    add("WARN" if override else "ERROR", "选题闸", mp.name, f"五维合计 {tot}：须 ≥18 才能进脚本" + ("（用户指定）" if override else "；用户点名要做的，把他的原话写进 user_override，不要改分数"))
+            cand = field("candidates", list, "列表")
+            if len(cand) < 3:
+                add("ERROR", "选题闸", mp.name, f"candidates {len(cand)} 个（备选选题应 ≥3）")
             if meta.get("product") == "long":
                 v = sc.get("培训复用价值")
                 if not isinstance(v, (int, float)) or not 1 <= v <= 5:
                     add("ERROR", "评分", mp.name, "长视频必填 scores.培训复用价值（1–5，不计入合计）")
             if meta.get("status") not in STATUS:
                 add("ERROR", "终态", mp.name, f"status 须为 {STATUS}（没有「可发布」这个状态；拦截和缺输入不产生选题包）")
+            gates = field("gates", dict, "对象")
             for g in ("G1", "G2", "G3", "G4", "G5", "G6"):
-                if meta.get("gates", {}).get(g) not in ("PASS", "PARTIAL_BLOCK", "PASS_WITH_EDITS"):
+                if gates.get(g) not in ("PASS", "PARTIAL_BLOCK", "PASS_WITH_EDITS"):
                     add("ERROR", "闸门记录", mp.name, f"gates.{g} 须为 PASS / PARTIAL_BLOCK（拦掉了请求的一部分）/ PASS_WITH_EDITS（盲评后改过稿）")
-            comp = meta.get("compliance", {})
+            comp = field("compliance", dict, "对象")
             lvl = comp.get("level")
             if lvl not in ("GREEN", "YELLOW"):
                 add("ERROR", "合规等级", mp.name, f"compliance.level={lvl}；RED 不出稿，交付包只能是 GREEN/YELLOW")
@@ -393,16 +528,22 @@ def lint(ep):
             if lvl == "YELLOW" and not comp.get("review_items"):
                 add("ERROR", "合规等级", mp.name, "YELLOW 必须列出 review_items（需复核条款清单）")
             unv = sorted(f for f, v in sources.items() if not v.get("核验状态", "").startswith("已读原文"))
-            if sorted(meta.get("unverified_sources", [])) != unv:
+            if sorted(map(str, field("unverified_sources", list, "列表"))) != unv:
                 add("ERROR", "meta.json", mp.name, f"unverified_sources 应为 {unv}")
             if unv and meta.get("status") == "READY_FOR_HUMAN_REVIEW":
                 add("ERROR", "终态", mp.name, f"有未读原文的来源 {unv}，status 须为 NEEDS_VERIFICATION")
             if unv and lvl == "GREEN":
                 add("WARN", "合规等级", mp.name, "有未读原文的来源却判 GREEN：确认这些事实不涉现行规则")
-            kw = meta.get("keywords", [])
+            kw = field("keywords", list, "列表")
             if not (1 <= len(kw) <= 2):
                 add("WARN", "关键词", mp.name, f"keywords {len(kw)} 个（每期 1–2 个）")
 
+    if (ep / "06_compliance.md").exists() and len(NET.findall(text["06_compliance.md"])) < 30:
+        add("ERROR", "合规判定", "06_compliance.md", "几乎是空的；要有判级理由、WARN 处理和盲评")
+    for n in ("06_compliance.md", "07_open_questions.md"):
+        left = re.search(r"(?m)^- \[ \] ……\s*$|《……》|……，因为 ……|为什么是这一级，对应", text[n])
+        if left:
+            add("WARN", "模板没填", n, f"还留着模板原文「{left.group(0).strip()}」")
     if not openq.strip():
         add("ERROR", "待确认清单", "07_open_questions.md", "为空；没有待确认项也要写明「无」及理由")
 
@@ -438,11 +579,31 @@ def report(R, as_json=False):
     return 1 if ne else 0
 
 
+PAIRS = {"（": "）", "(": ")", "「": "」", "“": "”", "《": "》"}
+
+
+def trim(s):
+    """去掉落单在两头的引号、书名号、括号；成对的整个包住才去，「《上市规则》第18C章」不动"""
+    s = s.strip()
+    while s:
+        inner = s[1:-1]
+        if s[0] in PAIRS.values() or (s[0] in PAIRS and PAIRS[s[0]] not in s):
+            s = s[1:]
+        elif s[-1] in PAIRS or (s[-1] in PAIRS.values() and not any(k in s for k, v in PAIRS.items() if v == s[-1])):
+            s = s[:-1]
+        elif s[0] in PAIRS and s[-1] == PAIRS[s[0]] and s[-1] not in inner:
+            s = inner
+        else:
+            break
+        s = s.strip()
+    return s
+
+
 def split_subs(text, width=14):
-    """按标点切句，再把超长的句子按长度均分；返回行列表。"""
+    """按标点切句，再把超长的句子按长度均分；返回行列表。条号、千分位、时间（18C.03、1,000、18:30）不切开。"""
     out = []
-    for clause in re.split(r"[，。！？；：、,!?;:\n]+|(?<!\d)\.|\.(?!\d)", text):
-        clause = clause.strip().strip("「」“”《》（）()")
+    for clause in re.split(r"[，。！？；：、!?;\n]+|(?<![A-Za-z0-9])[.,:]|[.,:](?![A-Za-z0-9])", text):
+        clause = trim(clause)
         if not clause:
             continue
         n = len(clause)
@@ -454,7 +615,7 @@ def split_subs(text, width=14):
         i = 0
         while i < n:
             j = min(n, i + step)
-            while 0 < j < n and re.match(r"[A-Za-z0-9.%]", clause[j - 1]) and re.match(r"[A-Za-z0-9.%亿万元年月日号条章]", clause[j]):
+            while 0 < j < n and re.match(r"[A-Za-z0-9.,:%]", clause[j - 1]) and re.match(r"[A-Za-z0-9.,:%亿万元年月日号条章]", clause[j]):
                 j += 1  # 不在数字、字母、单位中间断
             out.append(clause[i:j])
             i = j
@@ -473,53 +634,56 @@ def subs(path):
 
 
 def main(argv):
-    if len(argv) >= 3 and argv[1] == "subs" and Path(argv[2]).is_file():
-        return subs(argv[2])
-    if len(argv) < 2 or argv[1] not in ("screen", "lint", "scan"):
-        print(__doc__)
-        return 2
-    cmd = argv[1]
-    if cmd == "lint":
-        if len(argv) < 3 or not Path(argv[2]).is_dir():
-            print("用法：hkipo_check.py lint <选题包目录>")
-            return 2
-        return report(lint(argv[2]), "--json" in argv)
-    target = argv[2] if len(argv) > 2 and cmd == "scan" and Path(argv[2]).is_file() else "."
-    words = load_words(Path(target).resolve().parent if cmd == "scan" else ".")
-    for e in words.get("_errors", []):
-        print(f"[ERROR] {e}")
-    if cmd == "scan":
-        if len(argv) < 3 or not Path(argv[2]).is_file():
-            print("用法：hkipo_check.py scan <文本文件>")
-            return 2
-        text = Path(argv[2]).read_text(encoding="utf-8")
-        R = [(h[0], f"{h[1]}({h[2]})", Path(argv[2]).name, f"…{h[4]}…｜{h[5]}") for h in scan_text(text, words, "", True)]
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    p = sub.add_parser("screen")
+    p.add_argument("text", nargs="*")
+    p.add_argument("--file")
+    p.add_argument("--log")
+    for c in ("lint", "scan"):
+        p = sub.add_parser(c)
+        p.add_argument("path")
+        p.add_argument("--json", action="store_true")
+    sub.add_parser("subs").add_argument("path")
+    a = ap.parse_args(argv[1:])
+    if a.cmd == "subs":
+        return subs(a.path)
+    if a.cmd == "lint":
+        if not Path(a.path).is_dir():
+            raise Bad(f"没有这个选题包目录：{a.path}")
+        return report(lint(a.path), a.json)
+    if a.cmd == "scan":
+        text, name = read(a.path), Path(a.path).name
+        if not text.strip():
+            raise Bad(f"文件是空的：{a.path}")
+        words = load_words(Path(a.path).resolve().parent)
+        R = [("ERROR", "词表", "_rules", e) for e in words.get("_errors", [])]
+        R += [(h[0], f"{h[1]}({h[2]})", name, f"…{h[4]}…｜{h[5]}") for h in scan_text(text, words, "", True)]
         if words["disclaimer"] not in text:
-            R.append(("ERROR", "免责声明", Path(argv[2]).name, f"未找到逐字一致的免责声明：{words['disclaimer']}"))
-        return report(R, "--json" in argv)
-    # screen
-    if "--file" in argv:
-        text = Path(argv[argv.index("--file") + 1]).read_text(encoding="utf-8")
-    else:
-        skip = {argv[argv.index("--log") + 1]} if "--log" in argv and argv.index("--log") + 1 < len(argv) else set()
-        text = " ".join(a for a in argv[2:] if not a.startswith("--") and a not in skip)
+            R.append(("ERROR", "免责声明", name, f"未找到逐字一致的免责声明：{words['disclaimer']}"))
+        return report(R, a.json)
+    text = read(a.file) if a.file else " ".join(a.text)
     if not text.strip():
-        print("用法：hkipo_check.py screen \"<线索原文>\"")
-        return 2
-    hits = []
-    for s in words["screen"]:
-        for m in re.finditer(s["regex"], text):
-            hits.append({"id": s["id"], "hit": m.group(0), "ctx": _ctx(text, m)})
-    if "--log" in argv and argv.index("--log") + 1 < len(argv):
-        logdir = Path(argv[argv.index("--log") + 1])
+        raise Bad("线索是空的")
+    words = load_words(".")
+    for e in words.get("_errors", []):
+        print(f"[ERROR] {e}", file=sys.stderr)
+    s, _ = norm(text, join_lines=True)
+    hits = [{"id": x["id"], "hit": m.group(0), "ctx": s[max(0, m.start() - 10):m.end() + 10]} for x in words["screen"] for m in re.finditer(x["regex"], s)]
+    if a.log:  # 只记规则编号，不留线索原文：里面可能就有客户信息
+        logdir = Path(a.log).expanduser()
         logdir.mkdir(parents=True, exist_ok=True)
         with (logdir / "intercept_log.jsonl").open("a", encoding="utf-8") as fh:
             fh.write(json.dumps({"ts": datetime.datetime.now().isoformat(timespec="seconds"), "by": "hkipo_check.screen",
-                                 "input": text[:200], "hits": hits}, ensure_ascii=False) + "\n")
-    print(json.dumps({"hits": hits, "note": "命中项须逐条按 G1 判定并写进 audit_log；0 命中不代表通过，仍要人脑过一遍「能否被反推回客户或项目」。"},
+                                 "hits": sorted({h["id"] for h in hits})}, ensure_ascii=False) + "\n")
+    print(json.dumps({"hits": hits, "note": "命中项须逐条按 G1 判定；0 命中不代表通过，仍要人脑过一遍「能否被反推回客户或项目」。"},
                      ensure_ascii=False, indent=1))
     return 1 if hits else 0
 
 
 if __name__ == "__main__":
-    sys.exit(main(sys.argv))
+    try:
+        sys.exit(main(sys.argv))
+    except Bad as e:
+        print(f"没查成：{e}", file=sys.stderr)
+        sys.exit(2)

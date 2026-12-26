@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """hkipo_check.py 的金标测试：python3 tests/test_check.py（无依赖）。
 覆盖：红线词召回、别误杀、免责声明逐字、G1 预筛、词表文件完整性。"""
-import importlib.util, json, re, sys
+import importlib.util, json, re, sys, unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -89,5 +89,13 @@ skill = (ROOT / "SKILL.md").read_text(encoding="utf-8")
 for ref in set(re.findall(r"`((?:references|assets|scripts)/[\w./-]+)`", skill)):
     if not (ROOT / ref).exists(): fails.append(f"SKILL.md 引用了不存在的文件：{ref}")
 
-print("\n".join(fails) if fails else f"全部通过：{len(MUST_HIT)} 条应命中、{len(MUST_NOT_HIT)} 条不应命中、{len(SCREEN_HIT)+len(SCREEN_CLEAN)} 条预筛、词表与引用完整性")
-sys.exit(1 if fails else 0)
+
+
+class Gold(unittest.TestCase):
+    def test_gold(self):
+        self.assertEqual(fails, [])
+
+
+if __name__ == "__main__":
+    print("\n".join(fails) if fails else f"全部通过：{len(MUST_HIT)} 条应命中、{len(MUST_NOT_HIT)} 条不应命中、{len(SCREEN_HIT)+len(SCREEN_CLEAN)} 条预筛、词表与引用完整性")
+    sys.exit(1 if fails else 0)

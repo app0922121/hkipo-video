@@ -30,14 +30,14 @@ git clone https://github.com/app0922121/hkipo-video ~/.claude/skills/hkipo-video
 - `references/`：选题、写法、合规、核验规则和事实库
 - `assets/`：文件模板、红线词表
 - `scripts/`：`hkipo_check.py` 和 `koubo_check.py` 不联网；`weekly.py` 只读取官方公开页面
-- `tests/`：`python3 tests/test_check.py`
+- `tests/`：改脚本或词表后跑 `python3 -m unittest discover tests`
 
 只用 Python 标准库。
 
 ## 用之前要知道
 - 产出不是法律意见，也不代表已符合律师执业规范或平台规则。
 - **事实库由 AI 读官方原文整理，没有律师逐条复核。** 核查日期是 2026年12月26日，规则会变，超过 30 天要重新核对。
-- 词表只认字面，换个说法的暗示仍要人看。
+- 词表只认字面，换个说法的暗示仍要人看；前面有否定的只提醒，由人判断。
 - 事实库里出现的公司名，只用来标明公开文件的出处，不含任何评价。
 - 默认不露姓名、职务和律所。《律师业务推广行为规则（试行）》第六条对业务推广信息有标示要求，是否适用请自行判断。
 - 长视频讲法参考「小Lin说」的公开视频，非官方，与其本人无关，仓库不含其字幕。去 AI 味的做法参考了 khazix-writer 和 Humanizer-zh。

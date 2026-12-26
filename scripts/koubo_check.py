@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """口播稿机械检查。只查能判对错的，好不好笑、讲没讲懂要人判断。
 
-用法: python3 check_script.py 稿子.md [--minutes 8] [--corpus 逐字稿目录]
+用法: python3 koubo_check.py 稿子.md [--minutes 8] [--corpus 逐字稿目录]
 只检查「## 口播稿」一节（没有这一节就检查全文）；标题行、〔画面〕行、【待核】标记不计入口播。
 参考区间来自 10 条小Lin说视频（2020-2026）的实测。
 退出码: 0 无错误 / 1 有错误 / 2 用法或读文件失败
@@ -10,11 +10,24 @@ import argparse, glob, os, re, sys
 
 CPM = 340  # 念出来的字数/分钟，按同一折算法实测 324-380
 CJK = re.compile(r"[\u4e00-\u9fff]")
+FIELD = re.compile(r"^(?:[-*+>]\s+)*\**(口播|画面|来源|读法|要点|免责声明|字幕)\**(?:[（(][^）)]*[）)])?\**[：:]\**\s*(.*)$")
 QUESTION = re.compile(r"[？?]")
 # 词: 每千字上限（取 10 条样本里的最大值上浮一点）
 DENSITY = {"你看": 3.5, "你想": 2, "其实": 5.5, "就是": 9, "我跟你说": 1, "好家伙": 0.8, "说白了": 1.5}
 BOOKISH = ["综上所述", "综上", "值得注意的是", "不仅如此", "此外", "然而", "因此", "赋能", "闭环", "众所周知",
            "由此可见", "在此背景下", "与此同时", "至关重要", "不可忽视", "深远影响"]
+
+
+def read(path):
+    data = open(path, "rb").read()
+    for enc in ("utf-8-sig", "gb18030"):
+        try:
+            t = data.decode(enc)
+            if "\x00" not in t:
+                return t.replace("\r\n", "\n")
+        except UnicodeDecodeError:
+            pass
+    raise ValueError("不是文本文件，或编码认不出")
 
 
 def said(t):
@@ -28,7 +41,7 @@ def fields(md):
     out, on = [], False
     for l in md.splitlines():
         s = l.strip()
-        m = re.match(r"^(口播|画面|来源|读法|要点|免责声明|字幕)[：:]\s*(.*)$", s)
+        m = FIELD.match(s)
         if m:
             on = m.group(1) == "口播"
             s = m.group(2)
@@ -40,7 +53,7 @@ def fields(md):
 
 
 def spoken(md):
-    if re.search(r"^口播[：:]", md, re.M):
+    if any(FIELD.match(l.strip()) and "口播" in l[:12] for l in md.splitlines()):
         return fields(md)
     m = re.search(r"^## *口播稿.*?$\n(.*?)(?=^## |\Z)", md, re.S | re.M)
     body = m.group(1) if m else md
@@ -67,8 +80,8 @@ def main():
     p.add_argument("file"); p.add_argument("--minutes", type=float); p.add_argument("--corpus")
     a = p.parse_args()
     try:
-        md = open(a.file, encoding="utf-8").read()
-    except OSError as e:
+        md = read(a.file)
+    except (OSError, ValueError) as e:
         print(f"读不了文件: {e}", file=sys.stderr); return 2
     raw = spoken(md)
     pending = len(re.findall(r"【待核", raw))
@@ -92,7 +105,7 @@ def main():
         if not os.path.isdir(a.corpus):
             print(f"语料目录不存在: {a.corpus}", file=sys.stderr); return 2
         clean = lambda s: "".join(CJK.findall(s))
-        src = "|".join(clean(open(f, encoding="utf-8").read()) for f in glob.glob(os.path.join(a.corpus, "*.txt")))
+        src = "|".join(clean(read(f)) for f in glob.glob(os.path.join(a.corpus, "*.txt")))
         grams = {src[i:i + 12] for i in range(len(src) - 11)}
         c = clean(t); i = 0
         while i <= len(c) - 12:
